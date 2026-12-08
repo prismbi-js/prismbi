@@ -7,6 +7,7 @@ import { textOn } from '../render/color';
 import type { LinearScale } from '../render/scales';
 import type { DataLabelsFormat } from './format';
 import type { DataPointIdentity, RenderContext, TooltipItem } from './types';
+import { safeColor } from '../utils';
 
 export interface Category {
   keys: CellValue[];
@@ -142,7 +143,7 @@ export function renderLegend(ctx: RenderContext, items: { name: string; color: s
     const item = h(
       'button',
       { class: `pbi-legend-item${selected === false ? ' is-dim' : ''}`, role: 'listitem', type: 'button', title: it.name },
-      h('i', { class: `pbi-swatch pbi-swatch-${it.shape ?? 'square'}`, style: `background:${it.color}` }),
+      h('i', { class: `pbi-swatch pbi-swatch-${it.shape ?? 'square'}`, style: `background:${safeColor(it.color) ?? 'transparent'}` }),
       h('span', {}, it.name),
     );
     if (ctx.format.legend.fontSize) item.style.fontSize = `${ctx.format.legend.fontSize}px`;

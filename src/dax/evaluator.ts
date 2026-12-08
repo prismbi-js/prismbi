@@ -143,6 +143,8 @@ export class Evaluator {
   private measureCache = new Map<string, CellValue>();
   private partials: PartialAggregates;
   private stack: string[] = [];
+  /** Calculation-item evaluations in progress, by cache key (SELECTEDMEASURE re-enters the measure under inner filters, so name-based tracking would false-positive). */
+  private calcStack: string[] = [];
   /** Compiled row expressions per AST node and iterated table (WeakMap: ad-hoc ASTs don't accumulate). */
   private rowPlans = new WeakMap<Expr, Map<string, RowPlan | null>>();
   /** Compiled FILTER conditions, keyed like {@link rowPlans}. */
@@ -360,14 +362,22 @@ export class Evaluator {
       const ckey = `${name}@${calc.table}:${calc.item.name}::${contextKey(filters)}`;
       const chit = this.measureCache.get(ckey);
       if (chit !== undefined || this.measureCache.has(ckey)) return chit ?? null;
-      const v = this.evalScalar(calc.item.ast, { filters: calc.inner, selectedMeasure: name });
-      this.measureCache.set(ckey, v);
-      return v;
+      if (this.calcStack.includes(ckey)) throw new DaxError(`Circular dependency detected: ${[...this.calcStack, ckey].join(' → ')}`);
+      if (this.calcStack.length >= 200) throw new DaxError('Measures nest too deeply');
+      this.calcStack.push(ckey);
+      try {
+        const v = this.evalScalar(calc.item.ast, { filters: calc.inner, selectedMeasure: name });
+        this.measureCache.set(ckey, v);
+        return v;
+      } finally {
+        this.calcStack.pop();
+      }
     }
     const key = `${name}::${contextKey(filters)}`;
     const hit = this.measureCache.get(key);
     if (hit !== undefined || this.measureCache.has(key)) return hit ?? null;
     if (this.stack.includes(name)) throw new DaxError(`Circular dependency detected: ${[...this.stack, name].join(' → ')}`);
+    if (this.stack.length >= 200) throw new DaxError('Measures nest too deeply');
     this.stack.push(name);
     try {
       const v = this.evalScalar(m.ast, { filters });
@@ -1740,7 +1750,10 @@ export class Evaluator {
         binds.forEach((b, i) => {
           const t2 = this.toTuples(this.evalTable(args[1], { ...ctx, rows: [...(ctx.rows ?? []), b] }));
           rightCols = t2.columns;
-          for (const y of t2.tuples) tuples.push([...left.tuples[i], ...y]);
+          for (const y of t2.tuples) {
+            tuples.push([...left.tuples[i], ...y]);
+            if (tuples.length > 1_000_000) throw new DaxError('GENERATE result too large');
+          }
         });
         return { kind: 'tuples', columns: [...left.columns, ...rightCols], tuples };
       }

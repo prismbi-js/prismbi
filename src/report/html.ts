@@ -23,7 +23,13 @@ export interface EncryptedPayload {
   ciphertext: string;
   salt: string;
   iv: string;
+  /** PBKDF2 iterations used (absent on legacy payloads, which used 100,000). */
+  iterations?: number;
 }
+
+/** PBKDF2 iterations for new payloads (OWASP guidance for SHA-256); legacy payloads used {@link LEGACY_PBKDF2_ITERATIONS}. */
+const PBKDF2_ITERATIONS = 600_000;
+const LEGACY_PBKDF2_ITERATIONS = 100_000;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -54,7 +60,7 @@ async function getCrypto(): Promise<Crypto> {
   return globalThis.crypto;
 }
 
-/** Encrypt arbitrary UTF-8 text with a password using PBKDF2 (100,000 iterations, SHA-256) + AES-GCM (256-bit). */
+/** Encrypt arbitrary UTF-8 text with a password using PBKDF2 (600,000 iterations, SHA-256) + AES-GCM (256-bit). */
 export async function encryptPayload(plainText: string, password: string): Promise<EncryptedPayload> {
   const cr = await getCrypto();
   const subtle = cr.subtle;
@@ -64,7 +70,7 @@ export async function encryptPayload(plainText: string, password: string): Promi
 
   const keyMaterial = await subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveKey']);
   const key = await subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
     keyMaterial,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -76,6 +82,7 @@ export async function encryptPayload(plainText: string, password: string): Promi
     ciphertext: u8ToBase64(new Uint8Array(ciphertextBuf)),
     salt: u8ToBase64(salt),
     iv: u8ToBase64(iv),
+    iterations: PBKDF2_ITERATIONS,
   };
 }
 
@@ -90,7 +97,7 @@ export async function decryptPayload(payload: EncryptedPayload, password: string
 
   const keyMaterial = await subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveKey']);
   const key = await subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt, iterations: payload.iterations ?? LEGACY_PBKDF2_ITERATIONS, hash: 'SHA-256' },
     keyMaterial,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -134,8 +141,9 @@ function buildPlainHtml(
   opts: StandaloneHtmlOptions,
 ): string {
   const title = opts.title ?? definition.name ?? 'PrismBI Report';
-  const modelJson = JSON.stringify(model.toJSON());
-  const reportJson = JSON.stringify(definition);
+  // `<` must not survive into a script block: a value like `</script><script>…` would break out of the JSON.
+  const modelJson = JSON.stringify(model.toJSON()).replace(/</g, '\\u003c');
+  const reportJson = JSON.stringify(definition).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html lang="en">
@@ -178,6 +186,8 @@ async function buildEncryptedHtml(
 
   const encrypted = await encryptPayload(rawPayload, opts.password!);
   const encryptedJson = JSON.stringify(encrypted);
+  // Embed the fallback title as a JSON string literal, never inside a hand-quoted string.
+  const titleJs = JSON.stringify(title).replace(/</g, '\\u003c');
   const hintHtml = opts.hint
     ? `<div class="pbi-hint">Password Hint: <span>${escapeHtml(opts.hint)}</span></div>`
     : '';
@@ -248,7 +258,7 @@ async function buildEncryptedHtml(
 
         const keyMaterial = await subtle.importKey('raw', enc.encode(pwd), { name: 'PBKDF2' }, false, ['deriveKey']);
         const key = await subtle.deriveKey(
-          { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+          { name: 'PBKDF2', salt, iterations: payload.iterations ?? 100000, hash: 'SHA-256' },
           keyMaterial,
           { name: 'AES-GCM', length: 256 },
           false,
@@ -281,7 +291,7 @@ async function buildEncryptedHtml(
             window.__PRISMBI_EMBED__ = data;
             overlay.remove();
             app.style.display = '';
-            document.title = data.report.name || '${escapeHtml(title)}';
+            document.title = data.report.name || ${titleJs};
           } catch (err) {
             errEl.textContent = 'Incorrect password. Decryption failed.';
             errEl.style.display = 'block';
@@ -300,6 +310,6 @@ async function buildEncryptedHtml(
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 

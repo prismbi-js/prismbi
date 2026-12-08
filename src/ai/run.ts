@@ -43,7 +43,11 @@ export interface RunAgentOptions {
   /** Model turns before giving up (default 16). */
   maxSteps?: number;
   signal?: AbortSignal;
-  /** Called before each tool call (e.g. to preview and confirm writes); return false to skip it. */
+  /**
+   * Called before each tool call (e.g. to preview and confirm writes); return false to skip it.
+   * Without it, every tool call runs automatically — including writes. When prompts or tool
+   * results can be influenced by untrusted data (prompt injection), confirm writes here.
+   */
   beforeTool?: (call: AgentToolCall, write: boolean) => boolean | Promise<boolean>;
   onStep?: (step: AgentStep) => void;
   onText?: (text: string) => void;
@@ -100,7 +104,13 @@ export async function runAgent(o: RunAgentOptions): Promise<AgentRun> {
 export interface HttpLLMOptions {
   /** Endpoint; point it at your own proxy so keys stay on the server. */
   url?: string;
+  /**
+   * API key sent from this code. In a browser this throws unless `dangerousDirectBrowserAccess` is set:
+   * anyone who can open the page can read the key. Prefer a server-side proxy via `url`.
+   */
   apiKey?: string;
+  /** Opt in to sending `apiKey` from browser code (your own personal key only, never a shared/production key). */
+  dangerousDirectBrowserAccess?: boolean;
   model?: string;
   maxTokens?: number;
   headers?: Record<string, string>;
@@ -110,6 +120,9 @@ export interface HttpLLMOptions {
 const toJson = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 
 async function post(o: HttpLLMOptions, url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  if (o.apiKey && !o.dangerousDirectBrowserAccess && typeof window !== 'undefined' && typeof document !== 'undefined') {
+    throw new Error('Refusing to send an API key from browser code: point `url` at your own server-side proxy, or pass dangerousDirectBrowserAccess: true only for your own personal key.');
+  }
   const res = await (o.fetch ?? fetch)(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers, ...o.headers }, body: JSON.stringify(body), signal });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) throw new Error(`LLM request failed (${res.status}): ${toJson((data.error as { message?: string })?.message ?? data.error ?? res.statusText)}`);

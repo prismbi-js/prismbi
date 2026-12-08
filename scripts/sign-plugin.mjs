@@ -12,7 +12,7 @@ try {
   if (cmd === 'keygen' && a) {
     mkdirSync(a, { recursive: true });
     const { publicKey, privateKey } = await generateSigningKeys();
-    writeFileSync(join(a, 'private.jwk'), JSON.stringify(privateKey, null, 2));
+    writeFileSync(join(a, 'private.jwk'), JSON.stringify(privateKey, null, 2), { mode: 0o600 });
     writeFileSync(join(a, 'public.jwk'), JSON.stringify(publicKey, null, 2));
     console.log(`Wrote ${join(a, 'private.jwk')} (keep secret) and ${join(a, 'public.jwk')} (share with users)`);
   } else if (cmd === 'sign' && a && b && c) {

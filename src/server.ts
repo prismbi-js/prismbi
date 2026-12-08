@@ -42,10 +42,19 @@ export interface RenderOptions {
   locale?: string;
 }
 
+/** A finite, non-negative dimension (JS callers may pass strings; never interpolate them raw into markup). */
+const dim = (v: unknown, fallback: number): number => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+
 /** Standalone SVG wrapping HTML content (cards, tables) in a foreignObject with the report's styles. */
 function htmlAsSvg(root: HTMLElement, content: string, width: number, height: number): string {
   const css = prismCss.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><foreignObject x="0" y="0" width="${width}" height="${height}"><div xmlns="http://www.w3.org/1999/xhtml" class="pbi-report pbi-export" data-mode="${root.getAttribute('data-mode') ?? 'light'}" style="${(root.getAttribute('style') ?? '').replace(/"/g, '&quot;')};height:${height}px"><style>${css}</style>${content}</div></foreignObject></svg>`;
+  const w = dim(width, 640);
+  const h = dim(height, 360);
+  const mode = (root.getAttribute('data-mode') ?? 'light').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><foreignObject x="0" y="0" width="${w}" height="${h}"><div xmlns="http://www.w3.org/1999/xhtml" class="pbi-report pbi-export" data-mode="${mode}" style="${(root.getAttribute('style') ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')};height:${h}px"><style>${css}</style>${content}</div></foreignObject></svg>`;
 }
 
 /**
@@ -140,8 +149,9 @@ export function renderReportHtml(model: DataModel, def: ReportDefinition, opts: 
       }
       const height = Math.max(0, ...[...boxes.values()].map((b) => b.top + b.height)) + gap;
       const root = report.root;
-      const title = (opts.title ?? def.name ?? 'Report').replace(/</g, '&lt;');
-      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>${prismCss}\nbody{margin:0}</style></head><body><div class="pbi-report pbi-export" data-mode="${root.getAttribute('data-mode') ?? 'light'}" style="${(root.getAttribute('style') ?? '').replace(/"/g, '&quot;')}"><div style="position:relative;width:${width}px;height:${height}px">${parts.join('')}</div></div></body></html>`;
+      const title = (opts.title ?? def.name ?? 'Report').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      const mode = (root.getAttribute('data-mode') ?? 'light').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+      return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title><style>${prismCss}\nbody{margin:0}</style></head><body><div class="pbi-report pbi-export" data-mode="${mode}" style="${(root.getAttribute('style') ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"><div style="position:relative;width:${dim(width, 1280)}px;height:${dim(height, 0)}px">${parts.join('')}</div></div></body></html>`;
     } finally {
       report.destroy();
       host.remove();

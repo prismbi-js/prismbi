@@ -4,7 +4,7 @@ import type { FilterSpec } from '../data/filters';
 import type { FieldSpec, QueryField, QueryResult, QuerySpec } from '../data/query';
 import { formatValue } from '../format/format';
 import { h } from '../render/svg';
-import { deepMerge } from '../utils';
+import { deepMerge, safeColor } from '../utils';
 import { baseFormat } from '../visuals/format';
 import type { VisualFormat } from '../visuals/format';
 import { getVisual } from '../visuals/registry';
@@ -72,6 +72,13 @@ function covers(sel: DataPointIdentity, p: DataPointIdentity): boolean | null {
     if (valueKey(p.values[k]) !== valueKey(sel.values[i])) return false;
   }
   return matchedAny ? true : null;
+}
+
+/** Neutralise spreadsheet formula injection: a lead of `=`, `+`, `-`, `@`, `|` or `%` (after optional whitespace) would execute as a formula in Excel/Sheets. Plain numbers stay untouched. */
+function formulaGuard(s: string): string {
+  const t = s.replace(/^\s+/, '');
+  if (/^[=+\-@|%]/.test(t) && !/^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(t.trim())) return `'${s}`;
+  return s;
 }
 
 /** One visual on a page: chrome (title, header icons), query, render, interactions. */
@@ -451,7 +458,7 @@ export class VisualHost {
         {
           type: 'button',
           class: 'pbi-annotation-pin',
-          style: `left:${leftPct}%;top:${topPct}%;${ann.color ? `background:${ann.color};border-color:${ann.color};` : ''}`,
+          style: `left:${leftPct}%;top:${topPct}%;${safeColor(ann.color) ? `background:${safeColor(ann.color)};border-color:${safeColor(ann.color)};` : ''}`,
           title: ann.title || ann.text,
           'aria-label': `Annotation: ${ann.title ? `${ann.title} - ` : ''}${ann.text}`,
         },
@@ -706,16 +713,16 @@ export class VisualHost {
     if (!d) return '';
     const fields = [...d.groups, ...d.values];
     const esc = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-    const head = fields.map((f) => esc(f.name)).join(',');
+    const head = fields.map((f) => esc(formulaGuard(f.name))).join(',');
     const rows = d.rows.map((r) => {
       const allVals = [...r.keys, ...r.values];
       return allVals.map((v, i) => {
         if (opts?.formatted) {
           const formatted = this.fmt(fields[i], v);
-          return esc(formatted ?? '');
+          return esc(formulaGuard(formatted ?? ''));
         }
         const s = v === null ? '' : v instanceof Date ? v.toISOString() : String(v);
-        return esc(s);
+        return esc(formulaGuard(s));
       }).join(',');
     });
     return [head, ...rows].join('\n');
@@ -727,16 +734,16 @@ export class VisualHost {
     if (!d) return '';
     const fields = [...d.groups, ...d.values];
     const esc = (s: string) => (/[\t\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-    const head = fields.map((f) => esc(f.name)).join('\t');
+    const head = fields.map((f) => esc(formulaGuard(f.name))).join('\t');
     const rows = d.rows.map((r) => {
       const allVals = [...r.keys, ...r.values];
       return allVals.map((v, i) => {
         if (opts?.formatted) {
           const formatted = this.fmt(fields[i], v);
-          return esc(formatted ?? '');
+          return esc(formulaGuard(formatted ?? ''));
         }
         const s = v === null ? '' : v instanceof Date ? v.toISOString() : String(v);
-        return esc(s);
+        return esc(formulaGuard(s));
       }).join('\t');
     });
     return [head, ...rows].join('\n');

@@ -20,7 +20,11 @@ export interface SqlOptions {
   /** Model column → SQL column, per model table: `{ Sales: { SalesAmount: 'sales_amount' } }`. */
   columns?: Record<string, Record<string, string>>;
   dialect?: SqlDialect;
-  /** When true, queries emit parameters into `SqlPlan.params` instead of inlining literals into SQL. */
+  /**
+   * When true, queries emit `?` placeholders and the values go to the runner as params
+   * (see {@link SqlPlan.totalsParams}) instead of being inlined as escaped literals.
+   * Use this whenever filter values can come from untrusted input.
+   */
   parameterized?: boolean;
   /** Model table → Parquet file path or URL for DuckDB pushdown (e.g. `{ Sales: 's3://bucket/sales.parquet' }`). */
   parquetTables?: Record<string, string>;
@@ -43,6 +47,10 @@ export interface SqlPlan {
   totalsInline?: boolean;
   /** The grouped query with the highlight filters added (`spec.highlight`). */
   highlight?: string;
+  /** Parameter values for {@link SqlPlan.totals} when `parameterized: true` (parallel to {@link SqlPlan.params} for `sql`). */
+  totalsParams?: unknown[];
+  /** Parameter values for {@link SqlPlan.highlight} when `parameterized: true`. */
+  highlightParams?: unknown[];
   groups: QueryField[];
   values: QueryField[];
   /** Rows fetched to detect truncation (`limit + 1`), when grouping. */
@@ -184,7 +192,11 @@ class Translator {
     }
     if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL';
     if (typeof v === 'boolean') return this.dialect === 'sqlite' || this.dialect === 'mssql' ? (v ? '1' : '0') : v ? 'TRUE' : 'FALSE';
-    return `'${String(v).replace(/'/g, "''")}'`;
+    const str = String(v);
+    // MySQL and ClickHouse treat backslash as a string escape, so a backslash before a quote would
+    // end the literal early; escape backslashes there instead of doubling quotes.
+    if (this.dialect === 'mysql' || this.dialect === 'clickhouse') return `'${str.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`;
+    return `'${str.replace(/'/g, "''")}'`;
   }
 
   // ------------------------------------------------------------ filters → WHERE
@@ -1297,15 +1309,26 @@ function contextPlan(model: DataModel, spec: QuerySpec, opts: SqlOptions): SqlPl
     if (Number.isFinite(cap)) parts.push(dialect === 'mssql' ? `OFFSET 0 ROWS FETCH NEXT ${cap} ROWS ONLY` : `LIMIT ${cap}`);
     return parts.join('\n');
   };
+  // each statement gets its own slice of the shared translator's params, in build order
+  const built = (extra: FilterSpec[], grouped: boolean) => {
+    const start = tr.params.length;
+    const sql = build(extra, grouped);
+    return { sql, params: opts.parameterized ? tr.params.slice(start) : undefined };
+  };
+  const main = built([], true);
+  const totalsBuilt = spec.totals && values.length ? built([], false) : undefined;
+  const highlightBuilt = highlight.length && values.length ? built(highlight, groups.length > 0) : undefined;
   return {
-    sql: build([], true),
-    totals: spec.totals && values.length ? build([], false) : undefined,
-    highlight: highlight.length && values.length ? build(highlight, groups.length > 0) : undefined,
+    sql: main.sql,
+    totals: totalsBuilt?.sql,
+    totalsParams: totalsBuilt?.params,
+    highlight: highlightBuilt?.sql,
+    highlightParams: highlightBuilt?.params,
     groups,
     values: values.map(({ ast: _a, ...v }) => v),
     limit: groups.length ? (spec.limit ?? 30_000) : undefined,
     mode: 'context',
-    params: opts.parameterized ? (tr.params.length ? tr.params : []) : undefined,
+    params: main.params,
   };
 }
 
@@ -1381,24 +1404,38 @@ function aggregatePlan(model: DataModel, spec: QuerySpec, opts: SqlOptions): Sql
     const key = sortBy ? (values.length ? `MIN(${s.col({ table: g.table, column: sortBy })})` : s.col({ table: g.table, column: sortBy })) : `g${i}`;
     return `${key} ${dir} NULLS FIRST`;
   };
-  const sql = build([], true, inline);
+  // each statement gets its own slice of the shared translator's params, in build order
+  const built = (extra: FilterSpec[], grouped: boolean, withTotals = false) => {
+    const start = tr.params.length;
+    const sql = build(extra, grouped, withTotals);
+    return { sql, params: opts.parameterized ? tr.params.slice(start) : undefined };
+  };
+  const main = built([], true, inline);
+  const totalsBuilt = spec.totals && values.length && !inline ? built([], false) : undefined;
+  const highlightBuilt = highlight.length && values.length ? built(highlight, groups.length > 0) : undefined;
   return {
-    sql,
-    totals: spec.totals && values.length && !inline ? build([], false) : undefined,
+    sql: main.sql,
+    totals: totalsBuilt?.sql,
+    totalsParams: totalsBuilt?.params,
     totalsInline: inline || undefined,
-    highlight: highlight.length && values.length ? build(highlight, groups.length > 0) : undefined,
+    highlight: highlightBuilt?.sql,
+    highlightParams: highlightBuilt?.params,
     groups,
     values: values.map(({ ast: _a, ...v }) => v),
     limit: groups.length ? (spec.limit ?? 30_000) : undefined,
     mode: 'aggregate',
-    params: opts.parameterized ? (tr.params.length ? tr.params : []) : undefined,
+    params: main.params,
   };
 }
 
 // ---------------------------------------------------------------- engine
 
-/** Executes SQL and returns rows as objects keyed by column alias (or as arrays in select order). */
-export type SqlRunner = (sql: string, signal?: AbortSignal) => Promise<(Record<string, unknown> | unknown[])[]>;
+/**
+ * Executes SQL and returns rows as objects keyed by column alias (or as arrays in select order).
+ * `params` holds the bound values when `parameterized: true` was set (otherwise undefined);
+ * bind them with your driver's parameter support, never by string interpolation.
+ */
+export type SqlRunner = (sql: string, params?: unknown[], signal?: AbortSignal) => Promise<(Record<string, unknown> | unknown[])[]>;
 
 export interface SqlEngineOptions extends SqlOptions {
   run: SqlRunner;
@@ -1438,27 +1475,29 @@ export function sqlEngine(model: DataModel, opts: SqlEngineOptions) {
   const cache = new Map<string, { at: number; rows: Promise<Rows> }>();
   const clearCache = () => cache.clear();
   const unsubscribe = cacheOpts ? model.onChange(clearCache) : undefined;
-  const exec = (sql: string, signal?: AbortSignal): Promise<Rows> => {
-    if (!cacheOpts) return (opts.onSql?.(sql), opts.run(sql, signal));
-    const hit = cache.get(sql);
+  const exec = (sql: string, params: unknown[] | undefined, signal?: AbortSignal): Promise<Rows> => {
+    if (!cacheOpts) return (opts.onSql?.(sql), opts.run(sql, params, signal));
+    // the cache key includes the bound values: the same statement text with different params is a different query
+    const key = params?.length ? `${sql}\n${JSON.stringify(params)}` : sql;
+    const hit = cache.get(key);
     if (hit && (cacheOpts.ttlMs === undefined || Date.now() - hit.at < cacheOpts.ttlMs)) {
       // most recently used goes last
-      cache.delete(sql);
-      cache.set(sql, hit);
+      cache.delete(key);
+      cache.set(key, hit);
       return signal ? abortable(hit.rows, signal) : hit.rows;
     }
     opts.onSql?.(sql);
     // shared by concurrent callers, so one caller's abort must not cancel the others
-    const rows = opts.run(sql);
+    const rows = opts.run(sql, params);
     const entry = { at: Date.now(), rows };
-    cache.set(sql, entry);
-    rows.catch(() => cache.get(sql) === entry && cache.delete(sql));
+    cache.set(key, entry);
+    rows.catch(() => cache.get(key) === entry && cache.delete(key));
     while (cache.size > max) cache.delete(cache.keys().next().value!);
     return signal ? abortable(rows, signal) : rows;
   };
   const runPlan = async (spec: QuerySpec, signal?: AbortSignal) => {
     const plan = toSql(model, spec, opts);
-    const [main, totals, hl] = await Promise.all([exec(plan.sql, signal), plan.totals ? exec(plan.totals, signal) : null, plan.highlight ? exec(plan.highlight, signal) : null]);
+    const [main, totals, hl] = await Promise.all([exec(plan.sql, plan.params, signal), plan.totals ? exec(plan.totals, plan.totalsParams, signal) : null, plan.highlight ? exec(plan.highlight, plan.highlightParams, signal) : null]);
     const ng = plan.groups.length;
     const toRow = (r: Record<string, unknown> | unknown[]): QueryRow => ({
       keys: plan.groups.map((g, i) => normalize(cell(r, `g${i}`, i), g)),
@@ -1528,10 +1567,10 @@ function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** A runner for a DuckDB connection: DuckDB-Wasm's `AsyncDuckDBConnection`, or anything whose `query(sql)` returns an Arrow table or rows. */
-export function duckdbRunner(conn: { query(sql: string): Promise<unknown> }): SqlRunner {
-  return async (sql) => {
-    const res = (await conn.query(sql)) as { toArray?: () => unknown[] } | unknown[];
+/** A runner for a DuckDB connection: DuckDB-Wasm's `AsyncDuckDBConnection`, or anything whose `query(sql, params?)` returns an Arrow table or rows. */
+export function duckdbRunner(conn: { query(sql: string, params?: unknown[]): Promise<unknown> }): SqlRunner {
+  return async (sql, params) => {
+    const res = (await (params?.length ? conn.query(sql, params) : conn.query(sql))) as { toArray?: () => unknown[] } | unknown[];
     const rows = Array.isArray(res) ? res : (res.toArray?.() ?? []);
     return rows.map((r) => (r && typeof r === 'object' && 'toJSON' in r && typeof (r as { toJSON: unknown }).toJSON === 'function' ? (r as { toJSON: () => Record<string, unknown> }).toJSON() : (r as Record<string, unknown>)));
   };
@@ -1549,7 +1588,7 @@ export interface DuckDbEngineOptions extends Omit<SqlEngineOptions, 'dialect' | 
  * Automatically sets dialect to `'duckdb'`, attaches `duckdbRunner(conn)`, defaults `fallback: 'model'`,
  * and supports querying Parquet files directly via `parquetTables`.
  */
-export function duckdbEngine(model: DataModel, conn: { query(sql: string): Promise<unknown> }, opts: DuckDbEngineOptions = {}) {
+export function duckdbEngine(model: DataModel, conn: { query(sql: string, params?: unknown[]): Promise<unknown> }, opts: DuckDbEngineOptions = {}) {
   return sqlEngine(model, {
     dialect: 'duckdb',
     run: opts.run ?? duckdbRunner(conn),

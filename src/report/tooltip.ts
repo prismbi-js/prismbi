@@ -1,6 +1,11 @@
 import { h } from '../render/svg';
 import type { TooltipItem } from '../visuals/types';
+import { safeColor } from '../utils';
 
+/**
+ * Custom tooltip renderer. Returning a string injects it as HTML (`innerHTML`) — sanitize any
+ * untrusted text (labels, values) before interpolating it, or return an element built with text nodes.
+ */
 export type TooltipRenderer = (items: TooltipItem[], title?: string) => HTMLElement | string;
 
 /** One shared tooltip per report, positioned in viewport space and kept on-screen. */
@@ -71,7 +76,7 @@ export class Tooltip {
           h(
             'div',
             { class: 'pbi-tooltip-row' },
-            h('span', {}, it.color ? h('i', { class: 'pbi-swatch', style: `background:${it.color}` }) : null, it.label),
+            h('span', {}, safeColor(it.color) ? h('i', { class: 'pbi-swatch', style: `background:${safeColor(it.color)}` }) : null, it.label),
             h('b', {}, it.value),
           ),
         );

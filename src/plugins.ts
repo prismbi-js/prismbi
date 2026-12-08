@@ -1,7 +1,9 @@
 /**
  * PrismBI plugins: load visuals, themes and connectors from signed packages, and browse a catalog.
  * Code is checked against its SHA-256 integrity hash and an ECDSA P-256 signature from a key you trust before
- * it runs (WebCrypto, so it works in browsers, workers and Node 20+).
+ * it runs (WebCrypto, so it works in browsers, workers and Node 20+). Verification authenticates the publisher
+ * and pins the exact bytes — it is not a sandbox: verified code runs with full privileges in the host page,
+ * so only load plugins from publishers you trust, signed or not.
  *
  * ```ts
  * import { loadPlugin } from '@prismbi/prismbi/plugins';
@@ -159,7 +161,13 @@ export async function loadPlugin(source: string | { manifest: PluginManifest; ba
   const manifest: PluginManifest = typeof source === 'string' ? await (await f(source)).json() : source.manifest;
   for (const k of ['name', 'version', 'kind', 'entry', 'integrity'] as const) if (!manifest[k]) throw new Error(`Plugin manifest is missing "${k}"`);
   const prev = loaded.get(manifest.name);
-  if (prev && prev.manifest.version === manifest.version) return prev;
+  // A cached load must not satisfy a later call under stricter trust than it was loaded with:
+  // reload (and re-verify) when this call trusts a different key set or no longer allows unsigned.
+  if (prev && prev.manifest.version === manifest.version) {
+    const trustedNow = !!opts.trustedKeys?.[manifest.keyId ?? ''];
+    if (prev.signed && (!opts.trustedKeys || trustedNow)) return prev;
+    if (!prev.signed && !trustedNow && opts.allowUnsigned) return prev;
+  }
   const entryUrl = new URL(manifest.entry, new URL(manifestUrl, (globalThis as { location?: { href: string } }).location?.href ?? 'http://localhost/')).toString();
   const res = await f(entryUrl);
   if (!res.ok) throw new Error(`Plugin ${manifest.name}: ${entryUrl} → ${res.status}`);

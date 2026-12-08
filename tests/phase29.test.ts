@@ -228,7 +228,8 @@ describe('Phase 29 Features', () => {
       expect(rows[0].style.borderLeftColor).toBe('rgb(139, 92, 246)');
 
       const grid = mrcVis.querySelector<HTMLElement>('.pbi-mrc-grid')!;
-      expect(grid.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))');
+      // jsdom versions differ on serialising minmax(0, …) vs minmax(0px, …); both mean the same track sizing
+      expect(grid.style.gridTemplateColumns).toMatch(/^repeat\(2,\s*minmax\(0(?:px)?,\s*1fr\)\)$/);
     });
   });
 

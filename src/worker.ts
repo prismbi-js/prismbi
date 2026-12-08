@@ -159,6 +159,10 @@ interface Response {
 /**
  * Answer engine calls for `model` on a port – inside a worker call `serveModel(model)`.
  * Requests run one at a time in arrival order; cancelled requests that have not started are skipped.
+ *
+ * Trust boundary: the port has no authentication or origin check — any sender can query the model,
+ * mutate tables and measures, and clear row-level security via `setRoles`. Only serve on ports you
+ * own (a dedicated Worker you created); never forward messages from untrusted frames into it.
  */
 export function serveModel(model: DataModel, port: PortLike = globalThis as unknown as PortLike): () => void {
   const queue: Request[] = [];

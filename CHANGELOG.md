@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (security hardening)
+
+- **HTML export XSS fixed:** standalone HTML escaping no longer allows `</script>` breakout from data/report JSON, and the encrypted-export title is embedded as a JSON string literal. Encrypted exports now use 600,000 PBKDF2 iterations (stored in the payload; legacy 100,000-iteration payloads still decrypt).
+- **URL allowlist:** table link/image formatting and button URL actions only allow `http:`, `https:`, `mailto:`, relative URLs (plus `data:image/` for table images). CSV/TSV exports neutralise spreadsheet formula injection.
+- **SQL:** `SqlRunner` is now `(sql, params, signal)` — `parameterized: true` values actually reach the runner (per-statement `totalsParams`/`highlightParams`; cache keys include params). MySQL/ClickHouse literals escape backslashes. Update custom runners that read `signal` as the second argument.
+- **Connectors:** buffered loads enforce `maxBytes` (default 100 MB) and support `timeoutMs`; `loadRest` caps rows at 1,000,000 by default and strips sensitive headers when pagination follows a cross-origin `next` URL.
+- **Collab:** remote entries are shape-checked (stamp sanity, plain-data values) and malformed WebSocket frames are ignored. Anyone on the transport is still a trusted editor — relays must authenticate rooms.
+- **AI/MCP:** the MCP server defaults to no write tools and no example values (`allowWrites`/`examples` opt in) and supports `beforeTool` confirmation. Sending an LLM `apiKey` from browser code now requires `dangerousDirectBrowserAccess: true`.
+- **Plugins:** the load cache no longer returns an unsigned (or differently-trusted) load for a later stricter call.
+- **DAX:** `GENERATE` results are capped at 1,000,000 rows; over-nested expressions and measure chains deeper than 200 are rejected instead of overflowing the stack.
+- **Dev dependencies** upgraded (`vitest`, `vite`, `esbuild`, `jsdom`); `npm audit` is clean. Test timeout raised in `vitest.config.ts` for the heavy SQLite suites.
+
 ## 0.23.0 (2026-11-10 / Phase 22: Sync Slicers Across Pages, Data Label Rules & Contrast, Tri-State Multi-Sort & Visual Container Polish)
 
 - **Sync Slicers System Across Multi-Page Reports (`syncSlicers`, `getSyncSlicers`, `SyncSlicerConfig`):**

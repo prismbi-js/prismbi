@@ -780,7 +780,11 @@ export class DataModel {
     return this;
   }
 
-  /** Activate roles (rows are the union of what each role allows). `null`/`[]` removes security. */
+  /**
+   * Activate roles (rows are the union of what each role allows). `null`/`[]` removes security.
+   * Client-side only: this filters what queries return, but every row already sent to the client
+   * stays readable. Enforce access control on the server before data reaches the browser.
+   */
   setRoles(roles: string[] | null, opts: { user?: string; customData?: string } = {}): this {
     for (const r of roles ?? []) if (!this.roles.has(r)) throw new Error(`Role "${r}" not found`);
     this.activeRoles = roles ?? [];

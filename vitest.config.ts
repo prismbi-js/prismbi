@@ -24,5 +24,6 @@ export default defineConfig({
       { find: /^@prismbi\/prismbi\/powerbi$/, replacement: src('powerbi.ts') },
     ],
   },
-  test: { environment: 'jsdom', globals: true, include: ['tests/**/*.test.ts'] },
+  // several suites run real SQLite subprocesses / large generated datasets and legitimately take >5s under load
+  test: { environment: 'jsdom', globals: true, include: ['tests/**/*.test.ts'], testTimeout: 60_000 },
 });

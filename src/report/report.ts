@@ -9,7 +9,7 @@ import type { Theme } from '../theme/theme';
 import { getTheme } from '../theme/theme';
 import { h } from '../render/svg';
 import type { DeepPartial } from '../utils';
-import { Emitter, uid } from '../utils';
+import { Emitter, safeUrl, uid } from '../utils';
 import { getVisual } from '../visuals/registry';
 import type { DataPointIdentity, VisualAnnotation, VisualLayout, VisualSpec } from '../visuals/types';
 import type { VisualFormat } from '../visuals/format';
@@ -1292,7 +1292,7 @@ export class Report implements ReportRuntime {
       else if (fmt === 'pptx') void this.exportPptx();
       else if (fmt === 'image') void this.exportImage();
     } else if (payload.type === 'url') {
-      const u = payload.url || payload.destination;
+      const u = safeUrl(payload.url || payload.destination);
       if (u && typeof window !== 'undefined') window.open(u, '_blank', 'noopener,noreferrer');
     }
   }

@@ -273,7 +273,7 @@ const result = await runAgent({
 console.log(result.text);
 ```
 
-- **Keys stay on your server.** Point `url` at a proxy that adds the API key. `apiKey` also works for local experiments; it sends the browser-access header Anthropic requires.
+- **Keys stay on your server.** Point `url` at a proxy that adds the API key. Passing `apiKey` from browser code throws unless you explicitly set `dangerousDirectBrowserAccess: true` (meant only for your own personal key in local experiments; anyone who can open the page can read it).
 - **Your own model:** an `AgentLLM` is one function, `({ system, messages, tools, signal }) => { text?, toolCalls? }`. Messages use a neutral format (`user`, `assistant` with `toolCalls`, and `tool` results).
 - **Offline:** `ruleBasedLLM()` needs no model. It splits the prompt into a page and questions with `planPrompt`, then calls `add_page`, `ask` and `add_visual`. It handles "build a page about X: A, B and C"-style requests; anything open-ended needs a real model.
 - **Defaults:** `maxSteps` defaults to 16 model turns. `WRITE_TOOLS` lists the tools that change things. Errors come back to the model as `{ error }`.

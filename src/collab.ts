@@ -3,6 +3,11 @@
  * bookmarks. State is a last-writer-wins map of report entries, so every peer converges whatever order messages
  * arrive in. Bring a transport: BroadcastChannel (tabs, no server), a WebSocket relay, or your own.
  *
+ * Trust boundary: anyone who can send on the transport is a trusted editor — a peer can replace the whole
+ * report definition. The library cannot authenticate peers. A WebSocket relay MUST authenticate users and
+ * authorize room membership server-side; `BroadcastChannel` peers are any script running on the same origin.
+ * Incoming entries are shape-checked (stamp sanity, plain-data values, bounded depth) before they are applied.
+ *
  * ```ts
  * import { connectReport, broadcastChannelTransport } from '@prismbi/prismbi/collab';
  * const session = connectReport(report, broadcastChannelTransport('sales-report'), { user: 'Ana' });
@@ -10,6 +15,7 @@
  */
 import { registerMenuItems } from '@prismbi/prismbi';
 import type { Bookmark, CellValue, DataPointIdentity, PageDefinition, Report, ReportDefinition, VisualSpec } from '@prismbi/prismbi';
+import { safeColor } from './utils';
 
 // ---------------------------------------------------------------- document
 
@@ -55,6 +61,28 @@ const plain = (v: unknown): unknown => {
 };
 const revive = (v: unknown): unknown => JSON.parse(JSON.stringify(v), (_k, x) => (x && typeof x === 'object' && DATE_TAG in x && Object.keys(x).length === 1 ? new Date(x[DATE_TAG]) : x));
 
+/** Plain-data check for remote values: JSON-shaped, no functions/class instances, bounded depth. */
+function isPlainData(v: unknown, depth = 0): boolean {
+  if (v === null || typeof v === 'string' || typeof v === 'boolean') return true;
+  if (typeof v === 'number') return Number.isFinite(v);
+  if (v instanceof Date) return true;
+  if (depth > 32 || typeof v !== 'object') return false;
+  if (Array.isArray(v)) return v.every((x) => isPlainData(x, depth + 1));
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Object.values(v).every((x) => x === undefined || isPlainData(x, depth + 1));
+}
+
+const randomSiteId = (): string => {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c?.getRandomValues) {
+    const bytes = new Uint8Array(8);
+    c.getRandomValues(bytes);
+    return [...bytes].map((b) => b.toString(36).padStart(2, '0')).join('');
+  }
+  return Math.random().toString(36).slice(2, 10);
+};
+
 /**
  * The shared state: keys like `report`, `page:<id>`, `visual:<page>:<id>`, `bookmark:<name>`, `comment:<id>`.
  * Pages and visuals carry an `order` so concurrent inserts merge deterministically.
@@ -64,7 +92,7 @@ export class CollabDoc {
   private clock = 0;
   private entries = new Map<string, Entry>();
 
-  constructor(site = Math.random().toString(36).slice(2, 10)) {
+  constructor(site = randomSiteId()) {
     this.site = site;
   }
 
@@ -79,13 +107,22 @@ export class CollabDoc {
     return [key, entry];
   }
 
-  /** Merge remote entries; returns the keys that changed. */
+  /** Merge remote entries; returns the keys that changed. Malformed entries and forged far-future clocks are ignored. */
   merge(remote: [string, Entry][]): string[] {
     const changed: string[] = [];
-    for (const [key, e] of remote) {
-      this.clock = Math.max(this.clock, e.stamp.t);
-      if (newer(e.stamp, this.entries.get(key)?.stamp)) {
-        this.entries.set(key, e);
+    if (!Array.isArray(remote)) return changed;
+    for (const item of remote) {
+      if (!Array.isArray(item) || item.length !== 2) continue;
+      const [key, e] = item as [unknown, unknown];
+      if (typeof key !== 'string' || !key || !e || typeof e !== 'object') continue;
+      const stamp = (e as Entry).stamp;
+      if (!stamp || typeof stamp !== 'object') continue;
+      if (typeof stamp.t !== 'number' || !Number.isSafeInteger(stamp.t) || stamp.t < 0 || typeof stamp.site !== 'string' || !stamp.site) continue;
+      if (stamp.t > this.clock + 1_000_000) continue; // a peer's clock advances by its own writes, never by a forged jump
+      if (!('value' in (e as Entry)) || !isPlainData((e as Entry).value)) continue;
+      this.clock = Math.max(this.clock, stamp.t);
+      if (newer(stamp, this.entries.get(key)?.stamp)) {
+        this.entries.set(key, e as Entry);
         changed.push(key);
       }
     }
@@ -166,7 +203,9 @@ export function broadcastChannelTransport(name: string): Transport {
   return {
     send: (m) => ch.postMessage(m),
     subscribe(fn) {
-      const h = (e: MessageEvent) => fn(e.data as CollabMessage);
+      const h = (e: MessageEvent) => {
+        if (e.data && typeof e.data === 'object') fn(e.data as CollabMessage);
+      };
       ch.addEventListener('message', h);
       return () => ch.removeEventListener('message', h);
     },
@@ -186,7 +225,13 @@ export function webSocketTransport(url: string): Transport {
       else queue.push(s);
     },
     subscribe(fn) {
-      const h = (e: MessageEvent) => fn(JSON.parse(String(e.data)));
+      const h = (e: MessageEvent) => {
+        try {
+          fn(JSON.parse(String(e.data)) as CollabMessage);
+        } catch {
+          /* ignore malformed frames instead of throwing out of the event handler */
+        }
+      };
       ws.addEventListener('message', h);
       return () => ws.removeEventListener('message', h);
     },
@@ -287,7 +332,9 @@ export function connectReport(report: Report, transport: Transport, opts: Collab
   };
 
   const offTransport = transport.subscribe((m) => {
+    if (!m || typeof m !== 'object' || typeof m.site !== 'string' || typeof m.type !== 'string') return;
     if (m.site === doc.site) return;
+    if ((m.type === 'state' || m.type === 'ops') && !Array.isArray(m.entries)) return;
     switch (m.type) {
       case 'hello':
         peers.set(m.site, m.user);
@@ -373,10 +420,11 @@ export function connectReport(report: Report, transport: Transport, opts: Collab
       if (!v) continue;
       const tag = document.createElement('div');
       tag.className = 'pbi-presence';
-      tag.style.cssText = `position:absolute;inset:-3px;border:2px solid ${p.color};border-radius:calc(var(--pbi-radius) + 3px);pointer-events:none;z-index:5`;
+      const color = safeColor(p.color) ?? '#2a78d6';
+      tag.style.cssText = `position:absolute;inset:-3px;border:2px solid ${color};border-radius:calc(var(--pbi-radius) + 3px);pointer-events:none;z-index:5`;
       const label = document.createElement('span');
       label.textContent = p.name;
-      label.style.cssText = `position:absolute;top:-10px;right:8px;background:${p.color};color:#fff;font-size:10px;line-height:1.6;padding:0 6px;border-radius:4px`;
+      label.style.cssText = `position:absolute;top:-10px;right:8px;background:${color};color:#fff;font-size:10px;line-height:1.6;padding:0 6px;border-radius:4px`;
       tag.append(label);
       v.append(tag);
     }

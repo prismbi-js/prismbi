@@ -120,11 +120,33 @@ export function tokenize(src: string): Token[] {
 
 const cache = new Map<string, Expr>();
 
-/** Parse a DAX-like expression into an AST (memoised). */
+/** Iterative AST depth (the evaluator recurses over the tree; unbounded depth would overflow its stack). */
+function astDepth(root: Expr): number {
+  let max = 0;
+  const seen = new Set<object>();
+  const stack: [unknown, number][] = [[root, 1]];
+  while (stack.length) {
+    const [node, depth] = stack.pop()!;
+    if (!node || typeof node !== 'object' || seen.has(node)) continue;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) stack.push([item, depth]);
+      continue;
+    }
+    if (typeof (node as { type?: unknown }).type !== 'string') continue;
+    if (depth > max) max = depth;
+    for (const value of Object.values(node)) if (value && typeof value === 'object') stack.push([value, depth + 1]);
+  }
+  return max;
+}
+
+/** Parse a DAX-like expression into an AST (memoised). Throws {@link DaxSyntaxError} for over-long or over-nested input. */
 export function parseDax(src: string): Expr {
   const hit = cache.get(src);
   if (hit) return hit;
+  if (src.length > 1_000_000) throw new DaxSyntaxError('Expression too long', 0, src);
   const ast = new Parser(src).parse();
+  if (astDepth(ast) > 1000) throw new DaxSyntaxError('Expression nested too deeply', 0, src);
   if (cache.size > 5000) cache.clear();
   cache.set(src, ast);
   return ast;
@@ -134,9 +156,21 @@ class Parser {
   private toks: Token[];
   private p = 0;
   private vars: Set<string>[] = [];
+  private depth = 0;
 
   constructor(private src: string) {
     this.toks = tokenize(src);
+    // pre-scan: bracket nesting and unary chains recurse in the parser before the AST exists
+    let bracket = 0;
+    let unaryRun = 0;
+    for (const t of this.toks) {
+      if (t.type === 'lparen' || t.type === 'lbrace') {
+        if (++bracket > 500) throw new DaxSyntaxError('Expression nested too deeply', t.pos, src);
+      } else if (t.type === 'rparen' || t.type === 'rbrace') bracket = Math.max(0, bracket - 1);
+      if ((t.type === 'op' && (t.value === '-' || t.value === '+')) || (t.type === 'ident' && t.value.toUpperCase() === 'NOT')) {
+        if (++unaryRun > 500) throw new DaxSyntaxError('Expression nested too deeply', t.pos, src);
+      } else unaryRun = 0;
+    }
   }
 
   parse(): Expr {
@@ -165,8 +199,13 @@ class Parser {
   }
 
   private expr(): Expr {
-    if (this.isKeyword('VAR')) return this.varBlock();
-    return this.or();
+    if (++this.depth > 500) this.fail('Expression nested too deeply');
+    try {
+      if (this.isKeyword('VAR')) return this.varBlock();
+      return this.or();
+    } finally {
+      this.depth--;
+    }
   }
 
   private varBlock(): Expr {

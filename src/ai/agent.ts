@@ -163,6 +163,8 @@ export interface AgentToolOptions {
   allowWrites?: boolean;
   /** Rows returned by queries (default 200). */
   maxRows?: number;
+  /** Example values per column exposed by `describe_model` (default 5; the MCP server defaults to 0). Sample values can be sensitive: lower this when the model goes to a third-party LLM. */
+  examples?: number;
   ask?: AskOptions;
 }
 
@@ -200,7 +202,7 @@ export function createAgentTools(opts: AgentToolOptions): AgentTool[] {
       name: 'describe_model',
       description: 'Describe the data model: tables, columns (type, distinct count, examples), relationships and measures with their DAX. Call this first.',
       inputSchema: { type: 'object', properties: {} },
-      run: async () => getAIContext(model, { examples: 5 }).model,
+      run: async () => getAIContext(model, { examples: opts.examples ?? 5 }).model,
     },
     {
       name: 'list_values',
@@ -379,9 +381,17 @@ export interface McpServer {
   listen(io?: { stdin: { on(event: string, listener: (chunk: any) => void): void }; stdout: { write(chunk: string): void } }): void;
 }
 
-/** Create a standalone Model Context Protocol (MCP) server for Claude Desktop, Cursor, or AI agent tool integrations. */
-export function createMcpServer(opts: AgentToolOptions & { name?: string; version?: string }): McpServer {
-  const tools = createAgentTools(opts);
+/** Tools that change the model or report (mirrors `WRITE_TOOLS` in `./run`). */
+const MCP_WRITE_TOOLS: ReadonlySet<string> = new Set(['add_page', 'add_visual', 'remove_visual', 'set_filters', 'create_measure', 'go_to_page']);
+
+/**
+ * Create a standalone Model Context Protocol (MCP) server for Claude Desktop, Cursor, or AI agent tool integrations.
+ * Secure by default over this boundary: write tools are off unless `allowWrites: true` is passed explicitly,
+ * `describe_model` exposes no example values unless `examples` is set, and `beforeTool` can decline any write.
+ * Any local process that can reach the stdio transport can call the read tools, so treat query results as disclosed.
+ */
+export function createMcpServer(opts: AgentToolOptions & { name?: string; version?: string; beforeTool?: (call: { name: string; input: Record<string, unknown> }, write: boolean) => boolean | Promise<boolean> }): McpServer {
+  const tools = createAgentTools({ ...opts, examples: opts.examples ?? 0, allowWrites: opts.allowWrites ?? false });
   const mcpTools = toMcpTools(tools);
   const serverName = opts.name ?? 'prismbi';
   const serverVersion = opts.version ?? '0.11.0';
@@ -423,6 +433,13 @@ export function createMcpServer(opts: AgentToolOptions & { name?: string; versio
       const toolName = req.params?.name;
       const toolArgs = req.params?.arguments ?? {};
       try {
+        if (opts.beforeTool && typeof toolName === 'string' && MCP_WRITE_TOOLS.has(toolName) && !(await opts.beforeTool({ name: toolName, input: toolArgs as Record<string, unknown> }, true))) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { content: [{ type: 'text', text: JSON.stringify({ error: 'Declined by host confirmation' }) }] },
+          };
+        }
         const out = await runTool(tools, toolName, toolArgs);
         return {
           jsonrpc: '2.0',

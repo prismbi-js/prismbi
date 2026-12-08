@@ -215,6 +215,7 @@ export async function streamCsv(
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
     if (!res.body) {
       const text = await res.text();
+      if (opts.maxBytes !== undefined && new TextEncoder().encode(text).length > opts.maxBytes) throw new Error(`Response from ${source} exceeded maxBytes (${opts.maxBytes})`);
       const colRes = parseCsvColumns(text, opts);
       const rows = parseCsv(text, opts);
       if (opts.onBatch) opts.onBatch({ columns: colRes.columns, rows, rowCount: colRes.rowCount });
@@ -226,6 +227,11 @@ export async function streamCsv(
   }
 
   const decoder = new TextDecoder('utf-8', { fatal: false });
+  let totalBytes = 0;
+  const countBytes = (chunk: Uint8Array | string) => {
+    totalBytes += typeof chunk === 'string' ? chunk.length : chunk.byteLength;
+    if (opts.maxBytes !== undefined && totalBytes > opts.maxBytes) throw new Error(`CSV input exceeded maxBytes (${opts.maxBytes})`);
+  };
   let buffer = '';
   let delimiter = opts.delimiter;
   let headerNames: string[] = [];
@@ -300,6 +306,7 @@ export async function streamCsv(
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        countBytes(value);
         const chunkText = typeof value === 'string' ? value : decoder.decode(value, { stream: true });
         buffer += chunkText;
         const lines = splitCompleteRecords(buffer, delimiter ?? ',');
@@ -311,6 +318,7 @@ export async function streamCsv(
     }
   } else {
     for await (const chunk of stream) {
+      countBytes(chunk);
       const chunkText = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
       buffer += chunkText;
       const lines = splitCompleteRecords(buffer, delimiter ?? ',');

@@ -5,3 +5,7 @@ coverage
 .DS_Store
 tests/visual/__diff__/
 examples/docs/
+.env
+.env.*
+!.env.example
+*.jwk

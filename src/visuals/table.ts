@@ -8,6 +8,7 @@ import type { IconOptions } from './format';
 import { defineVisual } from './registry';
 import { emptyState, identityOf } from './common';
 import type { RenderContext } from './types';
+import { safeColor, safeUrl } from '../utils';
 
 export interface ConditionalRule {
   op: '>' | '>=' | '<' | '<=' | '=' | '<>' | 'between';
@@ -506,7 +507,7 @@ export function decorateCell(
 
   if (cf?.image && (typeof v === 'string' || v !== null)) {
     const imgCfg = typeof cf.image === 'object' ? cf.image : {};
-    const src = typeof v === 'string' ? v : String(v ?? '');
+    const src = safeUrl(typeof v === 'string' ? v : String(v ?? ''), { allowDataImage: true });
     if (src) {
       const imgEl = h('img', {
         class: 'pbi-table-img',
@@ -524,7 +525,7 @@ export function decorateCell(
 
   if (cf?.link) {
     const linkCfg = typeof cf.link === 'object' ? cf.link : {};
-    const url = linkCfg.url ?? (typeof v === 'string' ? v : String(v ?? ''));
+    const url = safeUrl(linkCfg.url ?? (typeof v === 'string' ? v : String(v ?? '')));
     if (url) {
       const linkText = linkCfg.text ?? text;
       const a = h('a', {
@@ -614,8 +615,8 @@ export function decorateCell(
 
   if (cf.dataBars) {
     const db = typeof cf.dataBars === 'object' ? cf.dataBars : {};
-    const color = db.color || ctx.format.colors.default || t.dataColors[0];
-    const neg = db.negativeColor || t.bad;
+    const color = safeColor(db.color) || safeColor(ctx.format.colors.default) || safeColor(t.dataColors[0]) || '#2a78d6';
+    const neg = safeColor(db.negativeColor) || safeColor(t.bad) || '#d64545';
     const opacity = db.opacity ?? 0.28;
     const showAxis = db.axis !== false;
     const minVal = db.min ?? stats.min;
@@ -631,7 +632,7 @@ export function decorateCell(
       // Axis marker
       const axisLine = h('i', {
         class: 'pbi-databar-axis',
-        style: `left:${zeroPct.toFixed(1)}%;background:${db.axisColor ?? t.axis}`,
+        style: `left:${zeroPct.toFixed(1)}%;background:${safeColor(db.axisColor) ?? safeColor(t.axis) ?? '#999'}`,
       });
       td.append(axisLine);
 
